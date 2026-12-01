@@ -4,9 +4,19 @@
 """Data model for microgrid configurations."""
 
 import re
-from dataclasses import field
+from collections.abc import Mapping
+from dataclasses import KW_ONLY, field
 from datetime import datetime
-from typing import Any, ClassVar, Literal, Self, Type, cast, get_args
+from typing import (
+    Any,
+    ClassVar,
+    Literal,
+    Self,
+    Type,
+    assert_never,
+    cast,
+    get_args,
+)
 
 from marshmallow import Schema
 from marshmallow_dataclass import dataclass
@@ -20,6 +30,9 @@ ComponentType = Literal[
 
 ComponentCategory = Literal["meter", "inverter", "component"]
 """Valid component categories."""
+
+AssetType = Literal["pv", "wind", "battery"]
+"""Asset types that carry a rated power."""
 
 
 @dataclass
@@ -99,47 +112,67 @@ class ComponentTypeConfig:
 
 
 @dataclass(frozen=True)
-class PVConfig:
-    """Configuration of a PV system in a microgrid."""
+class _AssetBase:
+    """Installation period and rating shared by all asset configurations."""
+
+    _: KW_ONLY
 
     start_time: datetime | None = field(default=None, metadata=toml_datetime_metadata())
-    """Start time of the PV system installation."""
+    """Start time of the installation."""
 
     end_time: datetime | None = field(default=None, metadata=toml_datetime_metadata())
-    """End time of the PV system installation."""
+    """End time of the installation, exclusive."""
+
+    rated_power: float | None = None
+    """Rated AC power in Watt."""
+
+    @property
+    def total_rated_power(self) -> float | None:
+        """The rated power of the whole asset in Watt, `None` if unrated."""
+        return self.rated_power
+
+    def is_installed(self, at: datetime) -> bool:
+        """Check whether the asset is installed at `at`.
+
+        Args:
+            at: The instant to check.
+
+        Returns:
+            Whether `at` lies in the installation period.
+        """
+        if self.start_time is not None and at < self.start_time:
+            return False
+        return self.end_time is None or at < self.end_time
+
+
+@dataclass(frozen=True)
+class PVConfig(_AssetBase):
+    """Configuration of a PV system in a microgrid."""
+
+    _: KW_ONLY
 
     peak_power: float | None = None
     """Peak power of the PV system in Watt."""
-
-    rated_power: float | None = None
-    """Rated power of the inverters in Watt."""
 
     curtailable: bool | None = None
     """Flag to indicate if PV system can be curtailed."""
 
 
 @dataclass(frozen=True)
-class WindConfig:
+class WindConfig(_AssetBase):
     # pylint: disable=too-many-instance-attributes
     """Configuration of a wind turbine in a microgrid."""
 
-    start_time: datetime | None = field(default=None, metadata=toml_datetime_metadata())
-    """Start time of the wind turbine installation."""
-
-    end_time: datetime | None = field(default=None, metadata=toml_datetime_metadata())
-    """End time of the wind turbine installation."""
+    _: KW_ONLY
 
     turbine_model: str | None = None
     """Model name of the wind turbine."""
-
-    rated_power: float | None = None
-    """Rated power of the wind turbine in Watt."""
 
     turbine_height: float | None = None
     """Height of the wind turbine in meters."""
 
     number_of_turbines: int = 1
-    """Number of wind turbines."""
+    """Number of wind turbines, each rated at `rated_power`."""
 
     hellmann_exponent: float | None = None
     """Hellmann exponent for wind speed extrapolation. See: https://w.wiki/FMw9"""
@@ -150,16 +183,19 @@ class WindConfig:
     latitude: float | None = None
     """Geographic latitude of the wind turbine."""
 
+    @property
+    def total_rated_power(self) -> float | None:
+        """The rated power of all turbines in Watt, `None` if unrated."""
+        if self.rated_power is None:
+            return None
+        return self.rated_power * self.number_of_turbines
+
 
 @dataclass(frozen=True)
-class BatteryConfig:
+class BatteryConfig(_AssetBase):
     """Configuration of a battery in a microgrid."""
 
-    start_time: datetime | None = field(default=None, metadata=toml_datetime_metadata())
-    """Start time of the battery installation."""
-
-    end_time: datetime | None = field(default=None, metadata=toml_datetime_metadata())
-    """End time of the battery installation."""
+    _: KW_ONLY
 
     capacity: float | None = None
     """Capacity of the battery in Wh."""
@@ -208,6 +244,27 @@ class MicrogridConfig:
 
     ctype: dict[str, ComponentTypeConfig] = field(default_factory=dict)
     """Mapping of component category types to ac power component config."""
+
+    def assets(
+        self, asset_type: AssetType
+    ) -> Mapping[str, PVConfig | WindConfig | BatteryConfig]:
+        """Get the asset entries of one type.
+
+        Args:
+            asset_type: The asset type.
+
+        Returns:
+            The entries by label, empty if there are none.
+        """
+        match asset_type:
+            case "pv":
+                return self.pv or {}
+            case "wind":
+                return self.wind or {}
+            case "battery":
+                return self.battery or {}
+            case _ as unreachable:
+                assert_never(unreachable)
 
     def component_types(self) -> list[str]:
         """Get a list of all component types in the configuration."""

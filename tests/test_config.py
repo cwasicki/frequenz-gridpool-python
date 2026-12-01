@@ -4,10 +4,12 @@
 """Tests for the frequenz.lib.notebooks.config module."""
 
 import logging
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import pytest
+from frequenz.client.assets.metrics import Bounds
 from marshmallow import ValidationError
 from pytest_mock import MockerFixture
 
@@ -132,6 +134,7 @@ def test_load_configs(mocker: MockerFixture) -> None:
     assets.microgrids.1.pv.PV2.peak_power = 8000
     assets.microgrids.1.pv.PV2.rated_power = 7000
     assets.microgrids.1.battery.BAT1.capacity = 10000
+    assets.microgrids.1.battery.BAT1.rated_power = 5000
     """
     mock_file = mocker.mock_open(read_data=toml_data.encode("utf-8"))
     mocker.patch("pathlib.Path.open", mock_file)
@@ -152,6 +155,7 @@ def test_load_configs(mocker: MockerFixture) -> None:
     battery_system = battery_config.get("BAT1")
     assert battery_system is not None
     assert battery_system.capacity == 10000
+    assert battery_system.rated_power == 5000
 
 
 def _assert_optional_field(value: float | None, expected: float) -> None:
@@ -391,3 +395,98 @@ def test_assets_config_warns_on_unknown_entities(
 
     assert sorted(config.microgrids) == [1]
     assert "gridpool" in caplog.text
+
+
+_AT = datetime(2026, 6, 1, tzinfo=timezone.utc)
+
+
+def _assets(**entry: Any) -> AssetsConfig:
+    """Build a config holding microgrid 1 from its table entry fields."""
+    # pylint: disable=protected-access
+    microgrids = MicrogridConfig._load_table_entries(
+        {"1": {"microgrid_id": 1, **entry}}
+    )
+    return AssetsConfig(microgrids=microgrids)
+
+
+def test_assets() -> None:
+    """Asset entries are looked up by type, empty if unset."""
+    microgrid = _assets(pv={"1": {"rated_power": 500}}).microgrids[1]
+    assert list(microgrid.assets("pv")) == ["1"]
+    assert not microgrid.assets("battery")
+
+
+def test_rated_power_unknown_microgrid() -> None:
+    """An unknown microgrid has no known rating."""
+    assert _assets().rated_power("pv", at=_AT, microgrid_id=2) is None
+
+
+def test_rated_power_none() -> None:
+    """A site without the asset types has zero bounds."""
+    assert _assets().rated_power(["pv", "battery"], at=_AT, microgrid_id=1) == Bounds(
+        lower=0.0, upper=0.0
+    )
+
+
+def test_rated_power_all_rated() -> None:
+    """Generators bound feed-in only, batteries both directions."""
+    assets = _assets(
+        pv={"1": {"rated_power": 500}, "2": {"rated_power": 100}},
+        battery={"1": {"rated_power": 200}},
+    )
+    assert assets.rated_power("pv", at=_AT, microgrid_id=1) == Bounds(
+        lower=-600.0, upper=0.0
+    )
+    assert assets.rated_power("battery", at=_AT, microgrid_id=1) == Bounds(
+        lower=-200.0, upper=200.0
+    )
+    assert assets.rated_power(["pv", "battery"], at=_AT, microgrid_id=1) == Bounds(
+        lower=-800.0, upper=200.0
+    )
+
+
+def test_rated_power_one_unrated() -> None:
+    """One installed asset without a rating makes the result unknown."""
+    assets = _assets(
+        pv={"1": {"rated_power": 500}},
+        battery={"1": {"rated_power": 200}, "2": {"capacity": 400}},
+    )
+    assert assets.rated_power("pv", at=_AT, microgrid_id=1) is not None
+    assert assets.rated_power(["pv", "battery"], at=_AT, microgrid_id=1) is None
+
+
+def test_rated_power_ctype_without_assets() -> None:
+    """A component type without assets makes the result unknown."""
+    assets = _assets(ctype={"battery": {"meter": [1]}})
+    assert assets.rated_power("pv", at=_AT, microgrid_id=1) == Bounds(
+        lower=0.0, upper=0.0
+    )
+    assert assets.rated_power("battery", at=_AT, microgrid_id=1) is None
+
+
+def test_rated_power_installed_at() -> None:
+    """Only assets installed at the instant count, unrated or not."""
+    assets = _assets(
+        pv={
+            "old": {
+                "rated_power": 100,
+                "end_time": datetime(2026, 1, 1, tzinfo=timezone.utc),
+            },
+            "now": {
+                "rated_power": 200,
+                "start_time": datetime(2026, 1, 1, tzinfo=timezone.utc),
+            },
+            "new": {"start_time": datetime(2027, 1, 1, tzinfo=timezone.utc)},
+        },
+    )
+    assert assets.rated_power("pv", at=_AT, microgrid_id=1) == Bounds(
+        lower=-200.0, upper=0.0
+    )
+
+
+def test_rated_power_wind_turbines() -> None:
+    """A wind entry's rating counts once per turbine."""
+    assets = _assets(wind={"1": {"rated_power": 3000, "number_of_turbines": 2}})
+    assert assets.rated_power("wind", at=_AT, microgrid_id=1) == Bounds(
+        lower=-6000.0, upper=0.0
+    )

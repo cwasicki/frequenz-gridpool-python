@@ -9,6 +9,7 @@ from ._assets import AssetsConfig
 from ._gridpool import GridpoolConfig
 from ._load import load_configs
 from ._microgrid import (
+    AssetType,
     BatteryConfig,
     ComponentCategory,
     ComponentType,
@@ -25,6 +26,7 @@ from ._topology import (
 )
 
 __all__ = [
+    "AssetType",
     "AssetsConfig",
     "BatteryConfig",
     "ComponentCategory",

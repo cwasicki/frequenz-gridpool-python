@@ -5,6 +5,7 @@
 
 import logging
 import tomllib
+from collections.abc import Iterable
 from dataclasses import field
 from datetime import datetime
 from pathlib import Path
@@ -12,11 +13,12 @@ from typing import Any, ClassVar, Self, Type
 
 import marshmallow
 from frequenz.client.assets import MarketParticipationType
+from frequenz.client.assets.metrics import Bounds
 from marshmallow import Schema
 from marshmallow_dataclass import dataclass
 
 from ._gridpool import GridpoolConfig
-from ._microgrid import MicrogridConfig
+from ._microgrid import AssetType, MicrogridConfig
 from ._migrations import _CURRENT_VERSION, migrate
 from ._topology import DeliveryAreaConfig, MarketLocationConfig, RelationConfig
 
@@ -132,6 +134,49 @@ class AssetsConfig:
                 raise ValueError(
                     f"Gridpool ID mismatch: key {gpid} != {gridpool.gridpool_id}"
                 )
+
+    def rated_power(
+        self,
+        asset_types: AssetType | Iterable[AssetType],
+        *,
+        at: datetime,
+        microgrid_id: int,
+    ) -> Bounds | None:
+        """Get the rated power bounds of a microgrid's assets of the given types.
+
+        Bounds follow the passive sign convention: consumption is positive. PV
+        and wind span `[-rated, 0]`, batteries `[-rated, rated]`. Wind
+        ratings count once per turbine. Only assets installed at `at` count.
+
+        Args:
+            asset_types: The asset type or types to sum over.
+            at: The instant the assets must be installed at.
+            microgrid_id: The microgrid whose assets to sum.
+
+        Returns:
+            The summed bounds, zero if there are no such assets, or `None` if
+                the microgrid is unknown, an installed asset has no rating, or
+                a type has a `ctype` entry but no assets.
+        """
+        microgrid = self.microgrids.get(microgrid_id)
+        if microgrid is None:
+            return None
+        types = [asset_types] if isinstance(asset_types, str) else asset_types
+        lower = upper = 0.0
+        for asset_type in types:
+            assets = microgrid.assets(asset_type)
+            if not assets and asset_type in microgrid.ctype:
+                return None
+            for asset in assets.values():
+                if not asset.is_installed(at):
+                    continue
+                rated = asset.total_rated_power
+                if rated is None:
+                    return None
+                lower -= rated
+                if asset_type == "battery":
+                    upper += rated
+        return Bounds(lower=lower, upper=upper)
 
     def check(self) -> None:
         """Check the document as a whole, once every layer has been merged.
