@@ -272,6 +272,166 @@ def test_market_location_in_two_delivery_areas_rejected() -> None:
         )
 
 
+_AREA = {"code": _AREA_A}
+
+
+def _window(start: int | None, end: int | None) -> dict[str, Any]:
+    """Build a plain validity window between two years."""
+    window: dict[str, Any] = {}
+    if start is not None:
+        window["start"] = _dt(start, 1, 1)
+    if end is not None:
+        window["end"] = _dt(end, 1, 1)
+    return {"w": window}
+
+
+@pytest.mark.parametrize(
+    "with_microgrid",
+    [
+        {"microgrid_id": 1, "market_location_id": "111"},
+        {
+            "gridpool_id": 7,
+            "microgrid_id": 1,
+            "market_location_id": "111",
+            "delivery_area": _AREA,
+        },
+    ],
+)
+def test_split_market_location_rejected(with_microgrid: dict[str, Any]) -> None:
+    """Reject a gridpool-only link alongside a microgrid link for the same MaLo."""
+    with pytest.raises(ValueError, match="naming all three"):
+        _load(
+            **_relations(
+                with_microgrid,
+                {"gridpool_id": 7, "market_location_id": "111", "delivery_area": _AREA},
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("gridpool_validity", "microgrid_validity"),
+    [
+        pytest.param(_window(2026, 2028), _window(2027, 2029), id="bounded-overlap"),
+        pytest.param({}, _window(2027, 2029), id="timeless-gridpool"),
+        pytest.param(_window(2026, 2028), {}, id="timeless-microgrid"),
+        pytest.param(
+            {"early": {"end": _dt(2025, 1, 1)}, **_window(2027, 2029)},
+            _window(2028, 2030),
+            id="later-gridpool-period",
+        ),
+        pytest.param(
+            _window(2028, 2030),
+            {"early": {"end": _dt(2025, 1, 1)}, **_window(2027, 2029)},
+            id="later-microgrid-period",
+        ),
+    ],
+)
+def test_split_market_location_overlapping_periods_rejected(
+    gridpool_validity: dict[str, Any], microgrid_validity: dict[str, Any]
+) -> None:
+    """Any shared instant makes a split market location invalid."""
+    with pytest.raises(ValueError, match="naming all three"):
+        _load(
+            **_relations(
+                {
+                    "gridpool_id": 7,
+                    "market_location_id": "111",
+                    "delivery_area": _AREA,
+                    "validity": gridpool_validity,
+                },
+                {
+                    "microgrid_id": 1,
+                    "market_location_id": "111",
+                    "validity": microgrid_validity,
+                },
+            )
+        )
+
+
+def test_split_market_location_with_different_participations_rejected() -> None:
+    """Different market use cases do not exempt a split market location."""
+    with pytest.raises(ValueError, match="naming all three"):
+        _load(
+            **_relations(
+                {
+                    "gridpool_id": 7,
+                    "market_location_id": "111",
+                    "delivery_area": _AREA,
+                    "validity": {
+                        "trading": {
+                            "participation": "ENERGY_TRADING",
+                            "start": _dt(2026, 1, 1),
+                            "end": _dt(2028, 1, 1),
+                        }
+                    },
+                },
+                {
+                    "gridpool_id": 7,
+                    "microgrid_id": 1,
+                    "market_location_id": "111",
+                    "delivery_area": _AREA,
+                    "validity": {
+                        "flex": {
+                            "participation": "FLEX_MARKETS",
+                            "start": _dt(2027, 1, 1),
+                            "end": _dt(2029, 1, 1),
+                        }
+                    },
+                },
+            )
+        )
+
+
+@pytest.mark.parametrize(
+    ("gridpool_validity", "microgrid_validity"),
+    [
+        pytest.param(_window(None, 2027), _window(2027, None), id="adjacent"),
+        pytest.param(_window(2028, 2029), _window(2026, 2027), id="gap"),
+        pytest.param(
+            {"early": {"end": _dt(2026, 1, 1)}, **_window(2028, None)},
+            _window(2026, 2028),
+            id="between-periods",
+        ),
+    ],
+)
+def test_split_market_location_over_disjoint_periods_allowed(
+    gridpool_validity: dict[str, Any], microgrid_validity: dict[str, Any]
+) -> None:
+    """Split relations are allowed when they share no instant."""
+    config = _load(
+        **_relations(
+            {
+                "gridpool_id": 7,
+                "market_location_id": "111",
+                "delivery_area": _AREA,
+                "validity": gridpool_validity,
+            },
+            {
+                "microgrid_id": 1,
+                "market_location_id": "111",
+                "validity": microgrid_validity,
+            },
+        )
+    )
+    assert set(config.relations) == {"G7L111", "M1L111"}
+
+
+def test_metering_and_three_sided_relation_allowed() -> None:
+    """A metering relation sits next to the three-sided gridpool relation."""
+    config = _load(
+        **_relations(
+            {"microgrid_id": 1, "market_location_id": "111"},
+            {
+                "gridpool_id": 7,
+                "microgrid_id": 1,
+                "market_location_id": "111",
+                "delivery_area": _AREA,
+            },
+        )
+    )
+    assert set(config.relations) == {"M1L111", "G7M1L111"}
+
+
 def test_delivery_area_code_with_two_code_types_rejected() -> None:
     """A delivery-area code is bound to a single code type across relations."""
     with pytest.raises(ValueError, match="two code types"):

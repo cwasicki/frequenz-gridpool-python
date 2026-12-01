@@ -141,8 +141,10 @@ class AssetsConfig:
                 filed under, a relation names fewer than two sides, its key
                 disagrees with its fields, a gridpool relation names no delivery
                 area, one market location is placed in two of them, a legacy
-                microgrid gridpool ID disagrees with its relations, or a
-                gridpool's declared and inferred enterprise disagree.
+                microgrid gridpool ID disagrees with its relations, a market
+                location has a gridpool relation without a microgrid next to
+                one with, or a gridpool's declared and inferred enterprise
+                disagree.
         """
         for key, location in self.market_locations.items():
             if location.id is None:
@@ -152,6 +154,7 @@ class AssetsConfig:
                     f"Market location key mismatch: key {key} != {location.id}"
                 )
         self._check_relations()
+        self._check_split_market_locations()
         self._check_legacy_gridpool_ids()
         self._check_gridpool_enterprises()
 
@@ -201,6 +204,33 @@ class AssetsConfig:
                     f"Delivery area code {area.code} appears with two code types: "
                     f"{seen[area.code].code_type.name} and {area.code_type.name}"
                 )
+
+    def _check_split_market_locations(self) -> None:
+        """Check no market location joins a gridpool around its microgrid.
+
+        Raises:
+            ValueError: If a gridpool relation names a market location but no
+                microgrid, and overlaps a relation naming it with a microgrid.
+        """
+        with_microgrid: dict[str, list[RelationConfig]] = {}
+        without: list[tuple[str, RelationConfig]] = []
+        for relation in self.relations.values():
+            mlid = relation.market_location_id
+            if mlid is None:
+                continue
+            if relation.microgrid_id is None:
+                without.append((mlid, relation))
+            else:
+                with_microgrid.setdefault(mlid, []).append(relation)
+
+        for mlid, relation in without:
+            for other in with_microgrid.get(mlid, []):
+                if relation.overlaps(other):
+                    raise ValueError(
+                        f"Relations {relation.key} and {other.key} overlap: a "
+                        "market location related to a microgrid joins a "
+                        "gridpool only through a relation naming all three"
+                    )
 
     def _check_legacy_gridpool_ids(self) -> None:
         """Check legacy microgrid gridpool IDs against the relations."""

@@ -10,6 +10,9 @@
   and producer formulas. `ComponentGraph.consumer_formula()` and
   `ComponentGraph.producer_formula()` can now return values previously pinned
   to zero: a negative consumer total, or a positive producer total.
+- `AssetsConfig.check` rejects a market location whose gridpool relation names
+  no microgrid while another relation ties it to a microgrid at the same time;
+  name all three in one relation instead.
 
 ## New Features
 

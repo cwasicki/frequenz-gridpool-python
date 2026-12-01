@@ -248,6 +248,10 @@ class RelationConfig:
     participations apart; one without is a plain window, for a relation that
     serves a single use or none, such as a bare microgrid-to-market-location
     metering relation. A relation with no periods applies at all times.
+
+    A market location related to a microgrid joins a gridpool through the
+    three-sided relation only: a gridpool relation naming it without a
+    microgrid must not overlap any relation naming it with one.
     """
 
     gridpool_id: int | None = None
@@ -323,6 +327,26 @@ class RelationConfig:
         if not self.validity:
             return True
         return any(period.covers(at) for period in self.validity.values())
+
+    def overlaps(self, other: "RelationConfig") -> bool:
+        """Check whether this relation and another share an instant.
+
+        Periods of any use case count, and a relation with no periods applies
+        always, so it overlaps any other.
+
+        Args:
+            other: The relation to compare with.
+
+        Returns:
+            Whether the two relations apply over a shared instant.
+        """
+        if not self.validity or not other.validity:
+            return True
+        return any(
+            period.overlaps(other_period)
+            for period in self.validity.values()
+            for other_period in other.validity.values()
+        )
 
     def matches(
         self,
