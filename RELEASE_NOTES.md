@@ -10,6 +10,7 @@
   and producer formulas. `ComponentGraph.consumer_formula()` and
   `ComponentGraph.producer_formula()` can now return values previously pinned
   to zero: a negative consumer total, or a positive producer total.
+- Validity period bounds, `MicrogridConfig.start_time`/`end_time` and query instants must have a fixed UTC offset; a time in a zone with daylight saving time, such as `ZoneInfo("Europe/Berlin")`, is rejected. The `find_*()` methods check the instant even when no relation is checked.
 
 ## New Features
 

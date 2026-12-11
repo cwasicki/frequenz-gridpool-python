@@ -37,7 +37,8 @@ check character, not registration with an EIC issuing office; other code types
 are taken as given. One code is bound to a single code type across a document.
 
 Validity periods are half-open: the start is inclusive, the end exclusive, and
-an omitted bound is open. Bounds and query instants must include a UTC offset.
+an omitted bound is open. Bounds and query instants must have a fixed UTC
+offset, such as `Z` or `+01:00`.
 
 Load one or more files and query the merged document with:
 

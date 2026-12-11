@@ -4,8 +4,10 @@
 """Tests for the frequenz.lib.notebooks.config module."""
 
 import logging
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from marshmallow import ValidationError
@@ -77,6 +79,23 @@ def test_microgrid_config_init(valid_microgrid_config: MicrogridConfig) -> None:
     pv_system = pv_config.get("PV1")
     assert pv_system is not None
     assert pv_system.peak_power == 5000
+
+
+@pytest.mark.parametrize(
+    "time",
+    [
+        datetime(2026, 1, 1),  # noqa: DTZ001
+        datetime(2026, 1, 1, tzinfo=ZoneInfo("Europe/Berlin")),
+    ],
+)
+def test_microgrid_operation_times_fixed_offset(time: datetime) -> None:
+    """Operation times without a fixed UTC offset are rejected."""
+    fixed = time.replace(tzinfo=timezone(timedelta(hours=1)))
+    MicrogridConfig(microgrid_id=1, start_time=fixed, end_time=fixed)
+    with pytest.raises(ValueError, match="Operation start must have a fixed"):
+        MicrogridConfig(microgrid_id=1, start_time=time)
+    with pytest.raises(ValueError, match="Operation end must have a fixed"):
+        MicrogridConfig(microgrid_id=1, end_time=time)
 
 
 def test_microgrid_config_component_types(

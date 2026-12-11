@@ -12,6 +12,7 @@ from marshmallow import Schema
 from marshmallow_dataclass import dataclass
 
 from ._fields import toml_datetime_metadata
+from ._topology import _require_fixed_offset
 
 ComponentType = Literal[
     "grid", "pv", "battery", "consumption", "generation", "chp", "ev"
@@ -208,6 +209,13 @@ class MicrogridConfig:
 
     ctype: dict[str, ComponentTypeConfig] = field(default_factory=dict)
     """Mapping of component category types to ac power component config."""
+
+    def __post_init__(self) -> None:
+        """Reject operation times without a fixed UTC offset."""
+        if self.start_time is not None:
+            _require_fixed_offset(self.start_time, "Operation start")
+        if self.end_time is not None:
+            _require_fixed_offset(self.end_time, "Operation end")
 
     def component_types(self) -> list[str]:
         """Get a list of all component types in the configuration."""

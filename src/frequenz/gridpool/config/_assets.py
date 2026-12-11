@@ -18,7 +18,12 @@ from marshmallow_dataclass import dataclass
 from ._gridpool import GridpoolConfig
 from ._microgrid import MicrogridConfig
 from ._migrations import _CURRENT_VERSION, migrate
-from ._topology import DeliveryAreaConfig, MarketLocationConfig, RelationConfig
+from ._topology import (
+    DeliveryAreaConfig,
+    MarketLocationConfig,
+    RelationConfig,
+    _require_fixed_offset,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -304,6 +309,8 @@ class AssetsConfig:
         Returns:
             The matching relations, in document order.
         """
+        if at is not None:
+            _require_fixed_offset(at, "Instant")
         return [
             relation
             for relation in self.relations.values()

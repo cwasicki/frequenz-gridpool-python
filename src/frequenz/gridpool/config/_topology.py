@@ -32,10 +32,15 @@ _EIC_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-"
 _MARKET_AREA_EU_DE = 101
 
 
-def _require_offset_aware(value: datetime, name: str) -> None:
-    """Reject a datetime that does not identify an absolute instant."""
-    if value.utcoffset() is None:
-        raise ValueError(f"{name} must include a UTC offset, got {value}")
+def _require_fixed_offset(value: datetime, name: str) -> None:
+    """Reject a datetime without a fixed UTC offset.
+
+    Datetimes sharing a `tzinfo` compare by wall clock, which misorders them
+    across a DST fold unless the offset is fixed.
+    """
+    # Without a date, only a fixed-offset timezone knows its offset.
+    if value.tzinfo is None or value.tzinfo.utcoffset(None) is None:
+        raise ValueError(f"{name} must have a fixed UTC offset, got {value}")
 
 
 def _require_eic(value: str) -> None:
@@ -179,8 +184,8 @@ class ValidityConfig:
         """Check the use case, bounds and order of the period.
 
         Raises:
-            ValueError: If the use case is unspecified, a bound has no UTC
-                offset, or the period ends at or before it starts.
+            ValueError: If the use case is unspecified, a bound has no fixed
+                UTC offset, or the period ends at or before it starts.
         """
         if self.participation is MarketParticipationType.UNSPECIFIED:
             raise ValueError(
@@ -188,9 +193,9 @@ class ValidityConfig:
                 "for a plain period"
             )
         if self.start is not None:
-            _require_offset_aware(self.start, "Period start")
+            _require_fixed_offset(self.start, "Period start")
         if self.end is not None:
-            _require_offset_aware(self.end, "Period end")
+            _require_fixed_offset(self.end, "Period end")
         # Reject an empty `[t, t)` window: it covers no instant, yet `overlaps`
         # would still report it as overlapping a period around `t`.
         if self.start is not None and self.end is not None and self.end <= self.start:
@@ -207,7 +212,7 @@ class ValidityConfig:
         Returns:
             Whether the instant falls within the half-open period.
         """
-        _require_offset_aware(at, "Instant")
+        _require_fixed_offset(at, "Instant")
         return (self.start is None or self.start <= at) and (
             self.end is None or at < self.end
         )
@@ -319,7 +324,7 @@ class RelationConfig:
             Whether any of its periods covers the instant, or `True` when it
             lists none and so applies always.
         """
-        _require_offset_aware(at, "Instant")
+        _require_fixed_offset(at, "Instant")
         if not self.validity:
             return True
         return any(period.covers(at) for period in self.validity.values())
@@ -351,7 +356,7 @@ class RelationConfig:
             Whether every side given matches this relation.
         """
         if at is not None:
-            _require_offset_aware(at, "Instant")
+            _require_fixed_offset(at, "Instant")
         if gridpool_id is not None and gridpool_id != self.gridpool_id:
             return False
         if microgrid_id is not None and microgrid_id != self.microgrid_id:
