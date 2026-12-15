@@ -3,9 +3,10 @@
 
 """Tests for the market topology relations."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 from frequenz.client.assets import (
@@ -563,16 +564,37 @@ def test_inverted_period_rejected() -> None:
         )
 
 
-def test_period_and_query_require_a_utc_offset() -> None:
-    """Validity bounds and query instants identify absolute instants."""
-    naive = datetime(2026, 1, 1)  # noqa: DTZ001
+@pytest.mark.parametrize(
+    "time",
+    [
+        datetime(2026, 1, 1),  # noqa: DTZ001
+        datetime(2026, 1, 1, tzinfo=ZoneInfo("Europe/Berlin")),
+    ],
+)
+def test_period_and_query_require_a_fixed_offset(time: datetime) -> None:
+    """Validity bounds and query instants need a fixed UTC offset."""
+    fixed = time.replace(tzinfo=timezone(timedelta(hours=1)))
+    assert ValidityConfig(start=fixed).covers(fixed)
 
-    with pytest.raises(ValueError, match="UTC offset"):
-        ValidityConfig(start=naive)
+    with pytest.raises(ValueError, match="Period start must have a fixed"):
+        ValidityConfig(start=time)
+    with pytest.raises(ValueError, match="Period end must have a fixed"):
+        ValidityConfig(end=time)
 
     relation = RelationConfig(microgrid_id=217, market_location_id="33333333333")
-    with pytest.raises(ValueError, match="UTC offset"):
-        relation.covers(naive)
+    with pytest.raises(ValueError, match="Instant must have a fixed"):
+        relation.covers(time)
+    with pytest.raises(ValueError, match="Instant must have a fixed"):
+        relation.matches(at=time)
+    with pytest.raises(ValueError, match="Instant must have a fixed"):
+        AssetsConfig().find_microgrids(at=time)
+
+
+@pytest.mark.parametrize("zone", ["UTC", "Etc/GMT-1"])
+def test_period_and_query_accept_a_fixed_offset_zone(zone: str) -> None:
+    """A named zone with a fixed UTC offset is accepted."""
+    time = datetime(2026, 1, 1, tzinfo=ZoneInfo(zone))
+    assert ValidityConfig(start=time).covers(time)
 
 
 def test_validity_accepts_datetime_objects_and_iso_strings() -> None:

@@ -4,10 +4,13 @@
 """Tests for the frequenz.lib.notebooks.config module."""
 
 import logging
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
+from frequenz.client.assets.metrics import Bounds, Metric
 from marshmallow import ValidationError
 from pytest_mock import MockerFixture
 
@@ -16,6 +19,7 @@ from frequenz.gridpool.config import (
     ComponentTypeConfig,
     GridpoolConfig,
     MicrogridConfig,
+    PVConfig,
     load_configs,
 )
 
@@ -79,6 +83,23 @@ def test_microgrid_config_init(valid_microgrid_config: MicrogridConfig) -> None:
     assert pv_system.peak_power == 5000
 
 
+@pytest.mark.parametrize(
+    "time",
+    [
+        datetime(2026, 1, 1),  # noqa: DTZ001
+        datetime(2026, 1, 1, tzinfo=ZoneInfo("Europe/Berlin")),
+    ],
+)
+def test_microgrid_operation_times_fixed_offset(time: datetime) -> None:
+    """Operation times without a fixed UTC offset are rejected."""
+    fixed = time.replace(tzinfo=timezone(timedelta(hours=1)))
+    MicrogridConfig(microgrid_id=1, start_time=fixed, end_time=fixed)
+    with pytest.raises(ValueError, match="Operation start must have a fixed"):
+        MicrogridConfig(microgrid_id=1, start_time=time)
+    with pytest.raises(ValueError, match="Operation end must have a fixed"):
+        MicrogridConfig(microgrid_id=1, end_time=time)
+
+
 def test_microgrid_config_component_types(
     valid_microgrid_config: MicrogridConfig,
 ) -> None:
@@ -132,6 +153,7 @@ def test_load_configs(mocker: MockerFixture) -> None:
     assets.microgrids.1.pv.PV2.peak_power = 8000
     assets.microgrids.1.pv.PV2.rated_power = 7000
     assets.microgrids.1.battery.BAT1.capacity = 10000
+    assets.microgrids.1.battery.BAT1.rated_power = 5000
     """
     mock_file = mocker.mock_open(read_data=toml_data.encode("utf-8"))
     mocker.patch("pathlib.Path.open", mock_file)
@@ -152,6 +174,7 @@ def test_load_configs(mocker: MockerFixture) -> None:
     battery_system = battery_config.get("BAT1")
     assert battery_system is not None
     assert battery_system.capacity == 10000
+    assert battery_system.rated_power == 5000
 
 
 def _assert_optional_field(value: float | None, expected: float) -> None:
@@ -391,3 +414,196 @@ def test_assets_config_warns_on_unknown_entities(
 
     assert sorted(config.microgrids) == [1]
     assert "gridpool" in caplog.text
+
+
+_AT = datetime(2026, 6, 1, tzinfo=timezone.utc)
+_NOT_FIXED = [
+    datetime(2026, 1, 1),  # noqa: DTZ001
+    datetime(2026, 1, 1, tzinfo=ZoneInfo("Europe/Berlin")),
+]
+
+
+def _assets(**entry: Any) -> AssetsConfig:
+    """Build a config holding microgrid 1 from its table entry fields."""
+    config = AssetsConfig.Schema().load(
+        {"microgrids": {"1": {"microgrid_id": 1, **entry}}}
+    )
+    assert isinstance(config, AssetsConfig)
+    return config
+
+
+def test_assets() -> None:
+    """Asset entries are looked up by type, empty if unset."""
+    microgrid = _assets(pv={"1": {"rated_power": 500}}).microgrids[1]
+    assert list(microgrid.assets("pv")) == ["1"]
+    assert not microgrid.assets("battery")
+
+
+def test_rated_bounds_unknown_microgrid() -> None:
+    """An unknown microgrid has no known rating."""
+    assert _assets().rated_bounds("pv", at=_AT, microgrid_id=2) is None
+
+
+def test_rated_bounds_none() -> None:
+    """A site without the asset types has zero bounds."""
+    assert _assets().rated_bounds(["pv", "battery"], at=_AT, microgrid_id=1) == Bounds(
+        lower=0.0, upper=0.0
+    )
+
+
+def test_rated_bounds_all_rated() -> None:
+    """Generators bound feed-in only, batteries both directions."""
+    assets = _assets(
+        pv={"1": {"rated_power": 500}, "2": {"rated_power": 100}},
+        battery={"1": {"rated_power": 200}},
+    )
+    assert assets.rated_bounds("pv", at=_AT, microgrid_id=1) == Bounds(
+        lower=-600.0, upper=0.0
+    )
+    assert assets.rated_bounds("battery", at=_AT, microgrid_id=1) == Bounds(
+        lower=-200.0, upper=200.0
+    )
+    assert assets.rated_bounds(["pv", "battery"], at=_AT, microgrid_id=1) == Bounds(
+        lower=-800.0, upper=200.0
+    )
+
+
+def test_rated_bounds_one_unrated() -> None:
+    """One installed asset without a rating makes the result unknown."""
+    assets = _assets(
+        pv={"1": {"rated_power": 500}},
+        battery={"1": {"rated_power": 200}, "2": {"capacity": 400}},
+    )
+    assert assets.rated_bounds("pv", at=_AT, microgrid_id=1) is not None
+    assert assets.rated_bounds(["pv", "battery"], at=_AT, microgrid_id=1) is None
+
+
+def test_rated_bounds_zero_rating() -> None:
+    """A rating of zero counts as no rating."""
+    assets = _assets(pv={"1": {"rated_power": 500}, "2": {"rated_power": 0}})
+    assert assets.rated_bounds("pv", at=_AT, microgrid_id=1) is None
+
+
+def test_rated_bounds_ctype_without_assets() -> None:
+    """A component type without assets makes the result unknown."""
+    assets = _assets(ctype={"battery": {"meter": [1]}})
+    assert assets.rated_bounds("pv", at=_AT, microgrid_id=1) == Bounds(
+        lower=0.0, upper=0.0
+    )
+    assert assets.rated_bounds("battery", at=_AT, microgrid_id=1) is None
+
+
+def test_rated_bounds_installed_at() -> None:
+    """Only assets installed at the instant count, unrated or not."""
+    assets = _assets(
+        pv={
+            "old": {
+                "rated_power": 100,
+                "end_time": datetime(2026, 1, 1, tzinfo=timezone.utc),
+            },
+            "now": {
+                "rated_power": 200,
+                "start_time": datetime(2026, 1, 1, tzinfo=timezone.utc),
+            },
+            "new": {"start_time": datetime(2027, 1, 1, tzinfo=timezone.utc)},
+        },
+    )
+    assert assets.rated_bounds("pv", at=_AT, microgrid_id=1) == Bounds(
+        lower=-200.0, upper=0.0
+    )
+
+
+def test_rated_bounds_wind_turbines() -> None:
+    """A wind entry's rating counts once per turbine."""
+    assets = _assets(wind={"1": {"rated_power": 3000, "number_of_turbines": 2}})
+    assert assets.rated_bounds("wind", at=_AT, microgrid_id=1) == Bounds(
+        lower=-6000.0, upper=0.0
+    )
+
+
+def test_rated_bounds_wind_unrated() -> None:
+    """An unrated wind entry makes the result unknown."""
+    assets = _assets(wind={"1": {"number_of_turbines": 2}})
+    assert assets.rated_bounds("wind", at=_AT, microgrid_id=1) is None
+
+
+def test_rated_bounds_installation_period_ends() -> None:
+    """An asset counts from its start time and not at its end time."""
+    assets = _assets(
+        pv={
+            "starts": {"rated_power": 100, "start_time": _AT},
+            "ends": {"rated_power": 200, "end_time": _AT},
+        },
+    )
+    assert assets.rated_bounds("pv", at=_AT, microgrid_id=1) == Bounds(
+        lower=-100.0, upper=0.0
+    )
+
+
+def test_rated_bounds_ctype_without_installed_assets() -> None:
+    """A component type whose assets are all removed makes the result unknown."""
+    assets = _assets(
+        ctype={"pv": {"meter": [1]}},
+        pv={"old": {"rated_power": 100, "end_time": _AT}},
+    )
+    assert assets.rated_bounds("pv", at=_AT, microgrid_id=1) is None
+
+
+def test_rated_bounds_repeated_type() -> None:
+    """A type given twice counts once."""
+    assets = _assets(pv={"1": {"rated_power": 100}})
+    assert assets.rated_bounds(["pv", "pv"], at=_AT, microgrid_id=1) == Bounds(
+        lower=-100.0, upper=0.0
+    )
+
+
+def test_rated_bounds_metric() -> None:
+    """Active power is the default metric; others are rejected."""
+    assets = _assets(pv={"1": {"rated_power": 100}})
+    assert assets.rated_bounds(
+        "pv", at=_AT, microgrid_id=1, metric=Metric.AC_POWER_ACTIVE
+    ) == assets.rated_bounds("pv", at=_AT, microgrid_id=1)
+    with pytest.raises(ValueError, match="Unsupported metric: DC_POWER"):
+        assets.rated_bounds("pv", at=_AT, microgrid_id=1, metric=Metric.DC_POWER)
+
+
+@pytest.mark.parametrize("time", _NOT_FIXED)
+def test_rated_bounds_instant_not_fixed(time: datetime) -> None:
+    """An instant without a fixed UTC offset is rejected."""
+    with pytest.raises(ValueError, match="Instant must have a fixed"):
+        _assets().rated_bounds("pv", at=time, microgrid_id=1)
+
+
+@pytest.mark.parametrize("bound", ["start_time", "end_time"])
+@pytest.mark.parametrize("time", _NOT_FIXED)
+def test_asset_installation_time_not_fixed(bound: str, time: datetime) -> None:
+    """An installation time without a fixed UTC offset is rejected."""
+    with pytest.raises(ValueError, match="must have a fixed UTC offset"):
+        _assets(pv={"1": {bound: time}})
+
+
+@pytest.mark.parametrize("asset_type", ["pv", "wind", "battery"])
+def test_asset_negative_rated_power(asset_type: str) -> None:
+    """A negative rating is rejected."""
+    with pytest.raises(ValueError, match="must not be negative"):
+        _assets(**{asset_type: {"1": {"rated_power": -1}}})
+
+
+def test_asset_no_turbines() -> None:
+    """A wind entry without turbines is rejected."""
+    with pytest.raises(ValueError, match="at least 1"):
+        _assets(wind={"1": {"number_of_turbines": 0}})
+
+
+@pytest.mark.parametrize("end", [_AT, _AT - timedelta(days=1)])
+def test_asset_installation_ends_before_start(end: datetime) -> None:
+    """An installation period ending at or before its start is rejected."""
+    with pytest.raises(ValueError, match="at or before"):
+        _assets(pv={"1": {"start_time": _AT, "end_time": end}})
+
+
+@pytest.mark.parametrize("time", _NOT_FIXED)
+def test_asset_installed_instant_not_fixed(time: datetime) -> None:
+    """An instant without a fixed UTC offset is rejected."""
+    with pytest.raises(ValueError, match="Instant must have a fixed"):
+        PVConfig().is_installed(time)
