@@ -222,6 +222,25 @@ class BatteryConfig(_AssetBase):
     """Capacity of the battery in Wh."""
 
 
+def _assets_of_type(
+    asset_type: AssetType,
+    *,
+    pv: Mapping[str, PVConfig] | None,
+    wind: Mapping[str, WindConfig] | None,
+    battery: Mapping[str, BatteryConfig] | None,
+) -> Mapping[str, PVConfig | WindConfig | BatteryConfig]:
+    """Select the entries of one asset type, empty if there are none."""
+    match asset_type:
+        case "pv":
+            return pv or {}
+        case "wind":
+            return wind or {}
+        case "battery":
+            return battery or {}
+        case _ as unreachable:
+            assert_never(unreachable)
+
+
 # pylint: disable=too-many-instance-attributes
 @dataclass
 class MicrogridConfig:
@@ -276,7 +295,7 @@ class MicrogridConfig:
     def assets(
         self, asset_type: AssetType
     ) -> Mapping[str, PVConfig | WindConfig | BatteryConfig]:
-        """Get the asset entries of one type.
+        """Get the asset entries of one type filed under the microgrid itself.
 
         Args:
             asset_type: The asset type.
@@ -284,15 +303,9 @@ class MicrogridConfig:
         Returns:
             The entries by label, empty if there are none.
         """
-        match asset_type:
-            case "pv":
-                return self.pv or {}
-            case "wind":
-                return self.wind or {}
-            case "battery":
-                return self.battery or {}
-            case _ as unreachable:
-                assert_never(unreachable)
+        return _assets_of_type(
+            asset_type, pv=self.pv, wind=self.wind, battery=self.battery
+        )
 
     def component_types(self) -> list[str]:
         """Get a list of all component types in the configuration."""

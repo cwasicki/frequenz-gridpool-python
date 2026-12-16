@@ -14,10 +14,13 @@ from frequenz.client.assets import (
     MarketLocationIdType,
     MarketParticipationType,
 )
+from frequenz.client.assets.metrics import Bounds
 
 from frequenz.gridpool.config import (
     AssetsConfig,
+    BatteryConfig,
     DeliveryAreaConfig,
+    PVConfig,
     RelationConfig,
     ValidityConfig,
 )
@@ -859,3 +862,92 @@ def test_find_by_market_location() -> None:
     assert config.find_microgrids(market_location_id="111") == [241]
     assert _codes(config.find_delivery_areas(market_location_id="111")) == [_AREA_A]
     assert config.find_microgrids(market_location_id="999") == []
+
+
+def test_market_location_assets() -> None:
+    """A market location holds the assets it meters."""
+    config = _load(
+        market_locations={
+            "111": {
+                "id": "111",
+                "pv": {"1": {"rated_power": 100.0}},
+                "battery": {"1": {"capacity": 500.0}},
+            }
+        }
+    )
+
+    location = config.market_locations["111"]
+    assert location.assets("pv") == {"1": PVConfig(rated_power=100.0)}
+    assert location.assets("wind") == {}
+    assert location.assets("battery") == {"1": BatteryConfig(capacity=500.0)}
+
+
+@pytest.mark.parametrize("asset_type", ["pv", "wind", "battery"])
+def test_market_location_has_assets(asset_type: str) -> None:
+    """An entry of any asset type counts, an empty table does not."""
+    config = _load(
+        market_locations={
+            "111": {"id": "111", asset_type: {"1": {}}},
+            "222": {"id": "222", asset_type: {}},
+            "333": {"id": "333"},
+        }
+    )
+
+    assert config.market_locations["111"].has_assets()
+    assert not config.market_locations["222"].has_assets()
+    assert not config.market_locations["333"].has_assets()
+
+
+def test_microgrid_assets_include_market_locations() -> None:
+    """Assets count for the microgrid, also before their location is traded."""
+    config = _load(
+        microgrids={"1": {"microgrid_id": 1, "pv": {"1": {"rated_power": 100.0}}}},
+        market_locations={
+            "111": {"id": "111", "pv": {"1": {"rated_power": 200.0}}},
+            "222": {"id": "222", "pv": {"1": {"rated_power": 400.0}}},
+            "333": {"id": "333", "pv": {"1": {"rated_power": 800.0}}},
+        },
+        **_relations(
+            {"microgrid_id": 1, "market_location_id": "111"},
+            {
+                "gridpool_id": 80,
+                "microgrid_id": 1,
+                "market_location_id": "222",
+                "delivery_area": {"code": _AREA_A},
+                "validity": {"delivery": {"start": "2027-01-01T00:00:00+01:00"}},
+            },
+            {"microgrid_id": 2, "market_location_id": "333"},
+        ),
+    )
+
+    assert config.assets("pv", microgrid_id=1) == [
+        PVConfig(rated_power=100.0),
+        PVConfig(rated_power=200.0),
+        PVConfig(rated_power=400.0),
+    ]
+    assert config.assets("wind", microgrid_id=1) == []
+    assert config.assets("pv", microgrid_id=3) == []
+    assert config.rated_bounds("pv", at=_dt(2026, 1, 1), microgrid_id=1) == Bounds(
+        lower=-700.0, upper=0.0
+    )
+
+
+def test_market_location_assets_need_one_microgrid_at_most() -> None:
+    """A market location with assets may be standalone but not shared."""
+    several = _relations(
+        {"microgrid_id": 1, "market_location_id": "111"},
+        {"microgrid_id": 2, "market_location_id": "111"},
+    )
+    standalone = _relations(
+        {
+            "gridpool_id": 80,
+            "market_location_id": "111",
+            "delivery_area": {"code": _AREA_A},
+        }
+    )
+    with_assets = {"111": {"id": "111", "wind": {"1": {"rated_power": 100.0}}}}
+
+    _load(market_locations={"111": {"id": "111"}}, **several)
+    _load(market_locations=with_assets, **standalone)
+    with pytest.raises(ValueError, match=r"several microgrids: \[1, 2\]"):
+        _load(market_locations=with_assets, **several)

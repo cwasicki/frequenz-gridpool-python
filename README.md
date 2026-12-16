@@ -147,7 +147,8 @@ gridpool-cli generate-config <microgrid_id> > microgrid.toml
 
 This command emits only microgrid entries. Topology relations, including their
 delivery-area codes, and market-location entries from input files are not
-included in its stdout output.
+included in its stdout output. A warning names the market locations whose assets
+are left out.
 
 You can layer existing microgrid config files with the Assets API by precedence
 (`--default` < Assets API < `--override`). Values from a `--default` file are

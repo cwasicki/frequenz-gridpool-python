@@ -14,9 +14,10 @@ topology link but an exclusive, time-varying property of the asset, and will be
 modelled on the asset itself.
 """
 
+from collections.abc import Mapping
 from dataclasses import field
 from datetime import datetime
-from typing import ClassVar, Type
+from typing import ClassVar, Type, get_args
 
 from frequenz.client.assets import (
     EnergyMarketCodeType,
@@ -27,6 +28,13 @@ from marshmallow import Schema
 from marshmallow_dataclass import dataclass
 
 from ._fields import _require_fixed_offset, toml_datetime_metadata
+from ._microgrid import (
+    AssetType,
+    BatteryConfig,
+    PVConfig,
+    WindConfig,
+    _assets_of_type,
+)
 
 _EIC_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-"
 _MARKET_AREA_EU_DE = 101
@@ -64,6 +72,9 @@ class MarketLocationConfig:
     self-describing; `AssetsConfig.check` verifies the two agree. The grid zone
     the location sits in is not kept here but on the relations that name it. Raw
     IDs must be unique within a document, including across market areas.
+
+    An asset metered by the location may be filed here instead of under a
+    microgrid, never in both places: it would count twice.
     """
 
     id: str | None = None
@@ -74,6 +85,15 @@ class MarketLocationConfig:
 
     market_area: int = _MARKET_AREA_EU_DE
     """Assets API market area, defaulting to EU_DE (`101`)."""
+
+    pv: dict[str, PVConfig] | None = None
+    """PV systems metered by this market location."""
+
+    wind: dict[str, WindConfig] | None = None
+    """Wind turbines metered by this market location."""
+
+    battery: dict[str, BatteryConfig] | None = None
+    """Batteries metered by this market location."""
 
     Schema: ClassVar[Type[Schema]] = Schema
 
@@ -87,6 +107,25 @@ class MarketLocationConfig:
             raise ValueError("Market location type must be specified")
         if self.market_area <= 0:
             raise ValueError("Market area must be specified")
+
+    def assets(
+        self, asset_type: AssetType
+    ) -> Mapping[str, PVConfig | WindConfig | BatteryConfig]:
+        """Get the asset entries of one type.
+
+        Args:
+            asset_type: The asset type.
+
+        Returns:
+            The entries by label, empty if there are none.
+        """
+        return _assets_of_type(
+            asset_type, pv=self.pv, wind=self.wind, battery=self.battery
+        )
+
+    def has_assets(self) -> bool:
+        """Check whether any asset is filed under this market location."""
+        return any(self.assets(asset_type) for asset_type in get_args(AssetType))
 
 
 @dataclass(frozen=True)

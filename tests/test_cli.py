@@ -6,6 +6,7 @@
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from asyncclick.testing import CliRunner
 from frequenz.client.assets import AssetsApiClient
 from frequenz.client.assets.electrical_component import (
@@ -91,6 +92,55 @@ async def test_generate_config_prefer_meters_flips_the_order() -> None:
         'assets.microgrids.10.ctype.pv.formula.AC_POWER_ACTIVE = "COALESCE(#2, #4, 0.0)"'
         in result.output
     )
+
+
+@pytest.mark.parametrize("option", ["--default", "--override"])
+async def test_generate_config_warns_about_market_location_assets(option: str) -> None:
+    """Assets under market locations are named when the output leaves them out."""
+    runner = CliRunner()
+    with (
+        runner.isolated_filesystem(),
+        patch("frequenz.gridpool.cli.__main__.AssetsApiClient", _patched_client()),
+    ):
+        Path("cfg.toml").write_text(
+            "assets.microgrids.10.microgrid_id = 10\n"
+            'assets.market_locations.111.id = "111"\n'
+            "assets.market_locations.111.pv.1.rated_power = 100.0\n"
+            'assets.market_locations.222.id = "222"\n',
+            encoding="utf-8",
+        )
+        result = await runner.invoke(
+            cli, ["generate-config", option, "cfg.toml"], env=_ENV
+        )
+
+    assert result.exit_code == 0, result.output
+    assert "leaving out assets of market locations: 111\n" in result.stderr
+    assert "market_locations" not in result.stdout
+
+
+async def test_inplace_keeps_market_location_assets() -> None:
+    """Patching a file keeps its market location assets, without a warning."""
+    asset = "assets.market_locations.111.pv.1.rated_power = 100.0\n"
+    runner = CliRunner()
+    with (
+        runner.isolated_filesystem(),
+        patch("frequenz.gridpool.cli.__main__.AssetsApiClient", _patched_client()),
+    ):
+        path = Path("cfg.toml")
+        path.write_text(
+            "assets.version = 1\n"
+            "assets.microgrids.10.microgrid_id = 10\n"
+            f'assets.market_locations.111.id = "111"\n{asset}',
+            encoding="utf-8",
+        )
+        result = await runner.invoke(
+            cli, ["generate-config", "--inplace", "--default", "cfg.toml"], env=_ENV
+        )
+        patched = path.read_text(encoding="utf-8")
+
+    assert result.exit_code == 0, result.output
+    assert "Warning" not in result.stderr
+    assert asset in patched
 
 
 async def test_freq_api_env_vars_are_accepted_as_fallbacks() -> None:

@@ -290,33 +290,25 @@ async def generate_config(  # pylint: disable=too-many-locals
         ids = sorted(AssetsConfig.load_from_files(default_file).microgrids)
 
     async with AssetsApiClient(url, auth_key=key, sign_secret=secret) as client:
-        if inplace:
-            # default_file is the patch target here, not a merge input.
-            configs = (
-                await load_configs(
-                    assets_client=client,
-                    override_files=override_file,
-                    microgrid_ids=ids,
-                    component_graph_config=_graph_config(
-                        prefer_meters_in_component_formulas
-                    ),
-                )
-            ).microgrids
-        else:
-            configs = (
-                await load_configs(
-                    default_files=default_file,
-                    assets_client=client,
-                    override_files=override_file,
-                    microgrid_ids=ids,
-                    component_graph_config=_graph_config(
-                        prefer_meters_in_component_formulas
-                    ),
-                )
-            ).microgrids
+        merged = await load_configs(
+            # With --inplace, the file is the patch target, not a merge input.
+            default_files=None if inplace else default_file,
+            assets_client=client,
+            override_files=override_file,
+            microgrid_ids=ids,
+            component_graph_config=_graph_config(prefer_meters_in_component_formulas),
+        )
 
+    configs = merged.microgrids
     if not configs:
         raise click.ClickException("No microgrids could be loaded; nothing to write.")
+
+    locations = merged.market_locations.items()
+    if omitted := [mlid for mlid, location in locations if location.has_assets()]:
+        click.echo(
+            f"Warning: leaving out assets of market locations: {', '.join(omitted)}",
+            err=True,
+        )
 
     if inplace:
         assert default_file is not None

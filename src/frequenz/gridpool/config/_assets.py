@@ -19,7 +19,7 @@ from marshmallow_dataclass import dataclass
 
 from ._fields import _require_fixed_offset
 from ._gridpool import GridpoolConfig
-from ._microgrid import AssetType, MicrogridConfig, WindConfig
+from ._microgrid import AssetType, BatteryConfig, MicrogridConfig, PVConfig, WindConfig
 from ._migrations import _CURRENT_VERSION, migrate
 from ._topology import (
     DeliveryAreaConfig,
@@ -140,6 +140,32 @@ class AssetsConfig:
                     f"Gridpool ID mismatch: key {gpid} != {gridpool.gridpool_id}"
                 )
 
+    def assets(
+        self, asset_type: AssetType, *, microgrid_id: int
+    ) -> list[PVConfig | WindConfig | BatteryConfig]:
+        """Get a microgrid's assets of one type.
+
+        They are the entries filed under the microgrid and those filed under the
+        market locations related to it. Relation periods are ignored: they say
+        when a location is traded, not when its assets are installed.
+
+        Args:
+            asset_type: The asset type.
+            microgrid_id: The microgrid whose assets to get.
+
+        Returns:
+            The entries, empty if there are none.
+        """
+        assets: list[PVConfig | WindConfig | BatteryConfig] = []
+        microgrid = self.microgrids.get(microgrid_id)
+        if microgrid is not None:
+            assets.extend(microgrid.assets(asset_type).values())
+        for mlid in self.find_market_locations(microgrid_id=microgrid_id):
+            location = self.market_locations.get(mlid)
+            if location is not None:
+                assets.extend(location.assets(asset_type).values())
+        return assets
+
     def rated_bounds(
         self,
         asset_types: AssetType | Iterable[AssetType],
@@ -149,6 +175,8 @@ class AssetsConfig:
         metric: Metric = Metric.AC_POWER_ACTIVE,
     ) -> Bounds | None:
         """Get the summed rated bounds of a microgrid's assets of the given types.
+
+        Assets under the microgrid's market locations count too.
 
         Bounds follow the passive sign convention: consumption is positive. PV
         and wind span `[-rated, 0]`, batteries `[-rated, rated]`. Wind
@@ -182,7 +210,7 @@ class AssetsConfig:
         for asset_type in types:
             installed = [
                 asset
-                for asset in microgrid.assets(asset_type).values()
+                for asset in self.assets(asset_type, microgrid_id=microgrid_id)
                 if asset.is_installed(at)
             ]
             if not installed and asset_type in microgrid.ctype:
@@ -205,7 +233,8 @@ class AssetsConfig:
             ValueError: If an entry's identifier disagrees with the key it is
                 filed under, a relation names fewer than two sides, its key
                 disagrees with its fields, a gridpool relation names no delivery
-                area, one market location is placed in two of them, a legacy
+                area, one market location is placed in two of them, a market
+                location with assets is related to several microgrids, a legacy
                 microgrid gridpool ID disagrees with its relations, or a
                 gridpool's declared and inferred enterprise disagree.
         """
@@ -217,6 +246,7 @@ class AssetsConfig:
                     f"Market location key mismatch: key {key} != {location.id}"
                 )
         self._check_relations()
+        self._check_market_location_assets()
         self._check_legacy_gridpool_ids()
         self._check_gridpool_enterprises()
 
@@ -265,6 +295,23 @@ class AssetsConfig:
                 raise ValueError(
                     f"Delivery area code {area.code} appears with two code types: "
                     f"{seen[area.code].code_type.name} and {area.code_type.name}"
+                )
+
+    def _check_market_location_assets(self) -> None:
+        """Check the assets of each market location belong to one microgrid at most.
+
+        Raises:
+            ValueError: If a market location with assets is related to several
+                microgrids.
+        """
+        for mlid, location in self.market_locations.items():
+            if not location.has_assets():
+                continue
+            microgrid_ids = self.find_microgrids(market_location_id=mlid)
+            if len(microgrid_ids) > 1:
+                raise ValueError(
+                    f"Market location {mlid}: has assets but is related to several "
+                    f"microgrids: {sorted(microgrid_ids)}"
                 )
 
     def _check_legacy_gridpool_ids(self) -> None:
