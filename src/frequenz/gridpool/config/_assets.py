@@ -17,6 +17,7 @@ from frequenz.client.assets.metrics import Bounds, Metric
 from marshmallow import Schema
 from marshmallow_dataclass import dataclass
 
+from ._fields import _require_fixed_offset
 from ._gridpool import GridpoolConfig
 from ._microgrid import AssetType, MicrogridConfig, WindConfig
 from ._migrations import _CURRENT_VERSION, migrate
@@ -24,7 +25,6 @@ from ._topology import (
     DeliveryAreaConfig,
     MarketLocationConfig,
     RelationConfig,
-    _require_fixed_offset,
 )
 
 _logger = logging.getLogger(__name__)

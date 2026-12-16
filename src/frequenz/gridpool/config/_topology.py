@@ -26,21 +26,10 @@ from frequenz.client.assets import (
 from marshmallow import Schema
 from marshmallow_dataclass import dataclass
 
-from ._fields import toml_datetime_metadata
+from ._fields import _require_fixed_offset, toml_datetime_metadata
 
 _EIC_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ-"
 _MARKET_AREA_EU_DE = 101
-
-
-def _require_fixed_offset(value: datetime, name: str) -> None:
-    """Reject a datetime without a fixed UTC offset.
-
-    Datetimes sharing a `tzinfo` compare by wall clock, which misorders them
-    across a DST fold unless the offset is fixed.
-    """
-    # Without a date, only a fixed-offset timezone knows its offset.
-    if value.tzinfo is None or value.tzinfo.utcoffset(None) is None:
-        raise ValueError(f"{name} must have a fixed UTC offset, got {value}")
 
 
 def _require_eic(value: str) -> None:

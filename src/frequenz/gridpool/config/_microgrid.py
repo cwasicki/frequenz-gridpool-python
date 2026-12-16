@@ -21,8 +21,7 @@ from typing import (
 from marshmallow import Schema
 from marshmallow_dataclass import dataclass
 
-from ._fields import toml_datetime_metadata
-from ._topology import _require_fixed_offset
+from ._fields import _require_fixed_offset, toml_datetime_metadata
 
 ComponentType = Literal[
     "grid", "pv", "battery", "consumption", "generation", "chp", "ev"
